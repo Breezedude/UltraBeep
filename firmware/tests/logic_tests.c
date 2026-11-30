@@ -763,6 +763,24 @@ static int fields(char *buf, size_t size, const char *sentence, char **f, int ma
   return n;
 }
 
+static void test_nmea_piece(void)
+{
+  /* 20 bytes per notification, two lines: no piece spans both, all bytes come through in order */
+  const char *text = "$LK8EX1,95123,543,-12,21,1087,*2F\r\n$LXWP0,N,,543.2,-0.12,,,,,,,,*47\r\n";
+  size_t len = strlen(text), at = 0;
+  unsigned pieces = 0;
+  while (at < len) {
+    size_t part = nmea_piece(text + at, len - at, 20);
+    CHECK(part > 0 && part <= 20, "piece of %u bytes", (unsigned)part);
+    const char *eol = memchr(text + at, '\n', part);
+    CHECK(!eol || eol == text + at + part - 1, "piece past the end of a line");
+    at += part;
+    pieces++;
+  }
+  CHECK(at == len && pieces == 4, "%u pieces", pieces);
+  CHECK(nmea_piece(text, len, 80) == (size_t)(strchr(text, '\n') - text) + 1U, "one line per packet with a large MTU");
+}
+
 static void test_nmea(void)
 {
   uint32_t ms = 0;
@@ -2612,6 +2630,7 @@ const char *test_main(void)
   test_sha256();
   test_fusion();
   test_fusion_maneuvers();
+  test_nmea_piece();
   test_nmea();
   test_nmea_multi();
   test_nmea_10hz();

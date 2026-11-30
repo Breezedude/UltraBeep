@@ -211,3 +211,10 @@ bool nmea_epoch_rmc(nmea_epoch_t *e, char **f, int n, gps_fix_t *out)
   *out = *p;
   return true;
 }
+
+size_t nmea_piece(const char *text, size_t len, size_t max)
+{
+  size_t part = len < max ? len : max;
+  const char *eol = memchr(text, '\n', part);
+  return eol ? (size_t)(eol - text) + 1U : part;
+}

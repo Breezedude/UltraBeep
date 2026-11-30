@@ -17,6 +17,7 @@
 #include "fmt.h"
 #include "gps.h"
 #include "log.h"
+#include "nmea.h"
 #include "rtc_time.h"
 #include "sensors.h"
 #include "storage.h"
@@ -46,6 +47,9 @@
 #define FT_READ_BUF   (2U * FT_CHUNK) /* whole packets per refill */
 #define FT_PATH_MAX   120U
 #define NMEA_MAX      80U
+#define NMEA_FAST_MS  95U   /* 10 Hz as the stock: the BLE task comes round every 100 ms */
+#define NMEA_SLOW_MS  1000U /* without a known subscriber, and during file transfers */
+#define NMEA_QUEUE    384U  /* four lines: LK8EX1, LXWP0, GGA, RMC */
 #define ST_OK         0x01
 #define ST_MORE       0x10
 #define ST_ERROR      0x02
@@ -54,9 +58,11 @@
 
 static uint16_t dis_svc, dis_fw, dis_hw, dis_sw, dis_serial, dis_model, dis_mfr, dis_pnp;
 static uint16_t bat_svc, bat_level;
-static uint16_t nmea_svc, nmea_char;
+static uint16_t nmea_svc, nmea_char, nmea_desc;
 static uint16_t ft_svc, ft_char, ft_desc;
-static uint32_t nmea_tick;
+static uint32_t nmea_tick, battery_tick;
+static char nmea_queue[NMEA_QUEUE]; /* whole lines, each ending in '\n' */
+static size_t nmea_len;
 static uint8_t battery_sent = 0xFF;
 
 typedef enum { FT_IDLE, FT_READ, FT_WRITE } ft_state_t;
@@ -573,13 +579,24 @@ static void software_revision(char *buf, size_t size)
   snprintf(buf, size, "%lu", (unsigned long)t);
 }
 
+const char *biplink_firmware_version(void)
+{
+  const char *stock = config_get()->stock_fw_version;
+  /* the dates (YYYY-MM-DD) sort as text */
+  return stock[0] == '2' && strncmp(stock, BIPLINK_FIRMWARE_VERSION, 10) > 0 ? stock : BIPLINK_FIRMWARE_VERSION;
+}
+
+uint16_t biplink_nmea_cccd(void)
+{
+  return nmea_char ? nmea_char + 2U : 0U; /* declaration, value, client configuration */
+}
+
 bool biplink_add_services(void)
 {
   Service_UUID_t s;
   Char_UUID_t c;
   Char_Desc_Uuid_t du;
   char buf[48];
-  const config_t *cfg = config_get();
 
   s.Service_UUID_16 = 0x180A;
   if (aci_gatt_add_service(UUID_TYPE_16, &s, PRIMARY_SERVICE, 16, &dis_svc) != BLE_STATUS_SUCCESS) {
@@ -589,8 +606,7 @@ bool biplink_add_services(void)
   ok = ok && add_string_char(dis_svc, 0x2A24, "Daedalus", &dis_model); /* the stock's model name */
   ok = ok && add_string_char(dis_svc, 0x2A25, serial_number(buf, sizeof(buf)), &dis_serial);
   ok = ok && add_string_char(dis_svc, 0x2A27, hardware_revision(buf, sizeof(buf)), &dis_hw);
-  ok = ok && add_string_char(dis_svc, 0x2A26, cfg->stock_fw_version[0] ? cfg->stock_fw_version : BIPLINK_FIRMWARE_VERSION,
-                             &dis_fw);
+  ok = ok && add_string_char(dis_svc, 0x2A26, biplink_firmware_version(), &dis_fw);
   software_revision(buf, sizeof(buf));
   ok = ok && add_string_char(dis_svc, 0x2A28, buf, &dis_sw);
   static const uint8_t pnp[7] = {0x01, 0x57, 0x0D, 0x00, 0x01, 0x01, 0x00}; /* as the stock: SIG vendor 0x0D57 */
@@ -606,10 +622,14 @@ bool biplink_add_services(void)
                                GATT_DONT_NOTIFY_EVENTS, 16, 0, &bat_level) == BLE_STATUS_SUCCESS;
 
   s.Service_UUID_16 = 0xFFE0;
-  ok = ok && aci_gatt_add_service(UUID_TYPE_16, &s, PRIMARY_SERVICE, 4, &nmea_svc) == BLE_STATUS_SUCCESS;
+  ok = ok && aci_gatt_add_service(UUID_TYPE_16, &s, PRIMARY_SERVICE, 6, &nmea_svc) == BLE_STATUS_SUCCESS;
   c.Char_UUID_16 = 0xFFE1;
   ok = ok && aci_gatt_add_char(nmea_svc, UUID_TYPE_16, &c, NMEA_MAX, CHAR_PROP_READ | CHAR_PROP_NOTIFY,
-                               ATTR_PERMISSION_NONE, GATT_DONT_NOTIFY_EVENTS, 16, 1, &nmea_char) == BLE_STATUS_SUCCESS;
+                               ATTR_PERMISSION_NONE, GATT_NOTIFY_ATTRIBUTE_WRITE, 16, 1, &nmea_char) == BLE_STATUS_SUCCESS;
+  du.Char_UUID_16 = 0x2901; /* user description, as the stock's */
+  ok = ok && aci_gatt_add_char_desc(nmea_svc, nmea_char, UUID_TYPE_16, &du, 10, 10, (const uint8_t *)"FlightData",
+                                    ATTR_PERMISSION_NONE, ATTR_ACCESS_READ_ONLY, GATT_DONT_NOTIFY_EVENTS, 16, 0,
+                                    &nmea_desc) == BLE_STATUS_SUCCESS;
 
   s.Service_UUID_16 = 0x570D;
   ok = ok && aci_gatt_add_service(UUID_TYPE_16, &s, PRIMARY_SERVICE, 6, &ft_svc) == BLE_STATUS_SUCCESS;
@@ -638,6 +658,11 @@ void biplink_on_disconnect(void)
 {
   authorized = false;
   ft_reset();
+}
+
+void biplink_nmea_reset(void)
+{
+  nmea_len = 0; /* half a line of the previous connection */
 }
 
 bool biplink_on_attribute_modified(uint16_t attr_handle, const uint8_t *data, uint16_t len)
@@ -674,14 +699,64 @@ static uint8_t nmea_checksum(const char *s)
   return cs;
 }
 
-/* Appends the checksum and notifies the line. */
+bool biplink_nmea_pending(void)
+{
+  return nmea_len > 0U;
+}
+
+static void nmea_enqueue(const char *text, size_t len)
+{
+  if (nmea_len + len <= sizeof(nmea_queue)) { /* whole lines only */
+    memcpy(nmea_queue + nmea_len, text, len);
+    nmea_len += len;
+  }
+}
+
+/* Appends the checksum and queues the line. */
 static void notify_nmea(char *line, int n, size_t size)
 {
   if (n < 0 || (size_t)n + 4U >= size) {
     return;
   }
   n += snprintf(line + n, size - (size_t)n, "%02X\r\n", nmea_checksum(line));
-  aci_gatt_update_char_value(nmea_svc, nmea_char, 0, (uint8_t)n, (const uint8_t *)line);
+  nmea_enqueue(line, (size_t)n);
+}
+
+/*
+ * Sends what is queued, a line in pieces of one notification (the stack would cut off what is longer: 20 bytes
+ * with a central that does not ask for a larger MTU, as many watches). A piece never spans two lines. Stops when
+ * the stack has no buffers; the rest follows in the next round.
+ */
+static void nmea_drain(uint16_t mtu)
+{
+  size_t max = mtu > 23U ? mtu - 3U : 20U;
+  max = max > NMEA_MAX ? NMEA_MAX : max;
+  size_t sent = 0;
+  while (sent < nmea_len) {
+    const char *p = nmea_queue + sent;
+    size_t part = nmea_piece(p, nmea_len - sent, max);
+    tBleStatus ret = aci_gatt_update_char_value(nmea_svc, nmea_char, 0, (uint8_t)part, (const uint8_t *)p);
+    if (ret == BLE_STATUS_INSUFFICIENT_RESOURCES) {
+      break;
+    }
+    if (ret != BLE_STATUS_SUCCESS) {
+      sent = nmea_len; /* not deliverable: the next values are as good */
+      break;
+    }
+    sent += part;
+  }
+  nmea_len -= sent;
+  memmove(nmea_queue, nmea_queue + sent, nmea_len);
+}
+
+/* GGA and RMC of the GNSS module with a 3D fix, as the stock passes them on: position and ground speed. */
+static void send_gnss(void)
+{
+  char line[GPS_NMEA_LINE_MAX + 2U];
+  while (gps_take_nmea(line, GPS_NMEA_LINE_MAX)) {
+    strcat(line, "\r\n");
+    nmea_enqueue(line, strlen(line));
+  }
 }
 
 /*
@@ -722,16 +797,27 @@ static void send_nmea(void)
   send_lxwp0(&sn);
 }
 
-void biplink_tick(void)
+void biplink_tick(uint16_t mtu, bool subscribed, bool transfer)
 {
   if (ft.state == FT_READ) {
     ft_read_tick();
   }
-  if (!nmea_char || HAL_GetTick() - nmea_tick < 1000U) {
+  if (!nmea_char) {
     return;
   }
-  nmea_tick = HAL_GetTick();
-  send_nmea();
+  nmea_drain(mtu);
+  uint32_t now = HAL_GetTick();
+  bool fast = subscribed && !transfer && ft.state == FT_IDLE;
+  if (now - nmea_tick >= (fast ? NMEA_FAST_MS : NMEA_SLOW_MS) && !nmea_len) {
+    nmea_tick = now; /* a slow link leaves lines in the queue and so sets its own rate */
+    send_nmea();
+    send_gnss();
+    nmea_drain(mtu);
+  }
+  if (now - battery_tick < 1000U) {
+    return;
+  }
+  battery_tick = now;
   uint32_t mv = system_battery_mv();
   if (mv) {
     uint8_t pct = (uint8_t)analog_battery_percent(mv);

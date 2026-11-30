@@ -2,6 +2,7 @@
 #define GPS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "nmea.h"
@@ -101,6 +102,10 @@ void gps_print_sats(void);
 void gps_get(gps_status_t *s);
 /* Last complete fix (GGA + GSA + RMC of one epoch, 5 per second at 5 Hz); seq changes with every new one. */
 void gps_get_fix(gps_fix_t *out);
+/* The module's latest GGA and RMC sentences of one epoch with a 3D fix, as received and without the line end; one
+ * epoch per second whatever the cycle. Each line is given out once; false when there is no new one. */
+#define GPS_NMEA_LINE_MAX 90U
+bool gps_take_nmea(char *out, size_t size);
 const char *gps_state_name(gps_state_t state);
 const char *gps_start_name(gps_start_t mode);
 

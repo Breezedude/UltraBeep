@@ -200,6 +200,7 @@ typedef struct {
   uint16_t interval;
   uint8_t phy;
   uint32_t tick;      /* when it connected */
+  bool nmea_on;       /* it switched FFE1's notifications on */
   bool update_sent;   /* the connection parameter request went out */
   bool fs_authorized; /* may use the file service (AUTH) */
   bool fs_auth_wait;  /* its AUTH waits for the button */
@@ -1334,7 +1335,13 @@ static void on_vendor_event(uint16_t code, const uint8_t *data)
 {
   if (code == ACI_GATT_ATTRIBUTE_MODIFIED_VSEVT_CODE) {
     const aci_gatt_attribute_modified_event_rp0 *e = (const aci_gatt_attribute_modified_event_rp0 *)data;
-    if (biplink_on_attribute_modified(e->Attr_Handle, e->Attr_Data, e->Attr_Data_Length)) {
+    if (biplink_nmea_cccd() && e->Attr_Handle == biplink_nmea_cccd()) {
+      link_t *l = link_by(e->Connection_Handle);
+      if (l && e->Attr_Data_Length) {
+        l->nmea_on = (e->Attr_Data[0] & 1U) != 0U;
+        log_printf("BLE: flight data %s, MTU %u", l->nmea_on ? "on" : "off", l->mtu);
+      }
+    } else if (biplink_on_attribute_modified(e->Attr_Handle, e->Attr_Data, e->Attr_Data_Length)) {
       bl_link = e->Connection_Handle; /* the app's link */
     } else if (remote_on_attribute_modified(e->Attr_Handle, e->Attr_Data, e->Attr_Data_Length)) {
       remote_link = e->Connection_Handle;
@@ -1398,6 +1405,9 @@ static void hci_user_evt(void *payload)
     if (h == remote_link || !left) {
       remote_link = NO_LINK;
       remote_on_disconnect();
+    }
+    if (!left) {
+      biplink_nmea_reset();
     }
     info_refresh();
     adv_fail_tick = 0; /* advertise again at once */
@@ -1619,7 +1629,7 @@ static void ble_task(void *arg)
   for (;;) {
     health_alive(HEALTH_BLE);
     bool hurry = xf == XF_GET || xf == XF_STREAM || biplink_busy() || remote_busy() || ble_console_busy();
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(hurry ? 2 : 100));
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(hurry ? 2 : biplink_nmea_pending() ? 10 : 100));
     if (dead) {
       continue;
     }
@@ -1654,7 +1664,15 @@ static void ble_task(void *arg)
       }
       auth_tick();
       transfer_tick();
-      biplink_tick();
+      uint16_t mtu = 0xFFFFU;
+      bool nmea_on = false;
+      for (unsigned i = 0; i < LINKS_MAX; i++) {
+        if (links[i].handle != NO_LINK) {
+          mtu = links[i].mtu < mtu ? links[i].mtu : mtu;
+          nmea_on |= links[i].nmea_on;
+        }
+      }
+      biplink_tick(mtu, nmea_on, xf != XF_IDLE);
       remote_tick();
       console_tick();
     }

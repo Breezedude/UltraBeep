@@ -43,7 +43,7 @@
 #define SLOW_RMC_RUN     3U     /* ... this many times in a row */
 /* The module restarting itself (or going silent) this often at 5 Hz in one power-on: 1 Hz from then on. The v3
  * (board UltraBip_v1.0) restarted every ~50 s at 5 Hz in flight once warm, and ran 38 min clean at 1 Hz; the v4
- * (v1.1) never restarted at 5 Hz. One restart can be chance, the second is a pattern. */
+ * (v1.1) shows about one restart per flight at 5 Hz. One restart can be chance, the second is a pattern. */
 #define RATE_FALLBACK_RESTARTS 2U
 
 typedef enum { CMD_START, CMD_STOP, CMD_SEND, CMD_BOOT_PROBE } cmd_type_t;
@@ -90,6 +90,12 @@ static uint32_t quiet_reported; /* tick of the last report of the current quiet 
 static uint32_t stats_tick;
 static uint32_t last_rmc_tick, slow_rmc_ms;
 static uint8_t slow_rmc_run;
+/* Sentences for the Bluetooth NMEA stream (gps_take_nmea) */
+#define OUT_PERIOD_MS 900U  /* one epoch a second, some jitter allowed */
+#define OUT_STALE_MS  2000U /* nobody took it: a position this old is not sent any more */
+static char out_line[2][GPS_NMEA_LINE_MAX]; /* GGA, RMC; empty = taken */
+static uint32_t out_line_tick[2], out_tick;
+static bool out_epoch; /* this epoch's GGA went out, its RMC follows */
 static uint32_t restarts;       /* restarts by the silence watchdog since power on */
 static uint8_t fast_failures;   /* restarts and silences of the module at the fast cycle since power on */
 static volatile bool rate_fallback_new; /* it ran into RATE_FALLBACK_RESTARTS: 1 Hz now, gps_take_rate_fallback tells */
@@ -559,6 +565,33 @@ static void log_line(const char *line)
   rawlog_nmea(line);
 }
 
+/* GGA (0) or RMC (1) for the Bluetooth NMEA stream. */
+static void out_line_store(unsigned i, const char *raw)
+{
+  taskENTER_CRITICAL();
+  strcpy(out_line[i], raw); /* raw has the same size */
+  out_line_tick[i] = HAL_GetTick();
+  taskEXIT_CRITICAL();
+}
+
+bool gps_take_nmea(char *out, size_t size)
+{
+  bool got = false;
+  taskENTER_CRITICAL();
+  for (unsigned i = 0; i < 2U && !got; i++) {
+    if (out_line[i][0]) {
+      size_t len = strlen(out_line[i]);
+      if (len < size && HAL_GetTick() - out_line_tick[i] < OUT_STALE_MS) {
+        memcpy(out, out_line[i], len + 1U);
+        got = true;
+      }
+      out_line[i][0] = 0;
+    }
+  }
+  taskEXIT_CRITICAL();
+  return got;
+}
+
 static void handle_line(char *line)
 {
   log_line(line);
@@ -601,6 +634,12 @@ static void handle_line(char *line)
   }
   char talker[2] = {line[1], line[2]};
   const char *type = line + 3;
+  static char raw[GPS_NMEA_LINE_MAX]; /* one task only */
+  size_t raw_len = strlen(line);
+  bool raw_ok = raw_len < sizeof(raw);
+  if (raw_ok) {
+    memcpy(raw, line, raw_len + 1U); /* the fields are cut apart below */
+  }
   char *f[48];
   int n = split_fields(line, f, 48);
   if (strncmp(type, "GSV", 3) == 0) {
@@ -608,6 +647,11 @@ static void handle_line(char *line)
   } else if (strncmp(type, "GGA", 3) == 0) {
     on_gga(f, n);
     nmea_epoch_gga(&epoch, f, n);
+    out_epoch = raw_ok && n >= 10 && st.quality > 0U && st.fix_type == 3U && HAL_GetTick() - out_tick >= OUT_PERIOD_MS;
+    if (out_epoch) {
+      out_tick = HAL_GetTick();
+      out_line_store(0, raw);
+    }
   } else if (strncmp(type, "RMC", 3) == 0) {
     /* one RMC per epoch: sentences a second apart at a 5 Hz cycle mean the module restarted with its defaults */
     uint32_t now = HAL_GetTick();
@@ -621,6 +665,10 @@ static void handle_line(char *line)
     }
     last_rmc_tick = now;
     on_rmc(f, n);
+    if (out_epoch && raw_ok && n > 2 && f[2][0] == 'A') {
+      out_line_store(1, raw);
+    }
+    out_epoch = false;
     gps_fix_t done;
     if (nmea_epoch_rmc(&epoch, f, n, &done)) {
       done.rx_ms = HAL_GetTick();

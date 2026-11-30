@@ -2,6 +2,7 @@
 #define NMEA_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -76,5 +77,8 @@ int32_t nmea_coord_e7(const char *value, const char *hemisphere);
 float nmea_parse_float(const char *value);
 /* "hhmmss.ss" -> milliseconds of the day; false if malformed. */
 bool nmea_time_of_day(const char *value, uint32_t *ms);
+
+/* The next piece of a text of whole lines for a packet of at most max bytes: never past the end of a line. */
+size_t nmea_piece(const char *text, size_t len, size_t max);
 
 #endif

@@ -10,15 +10,18 @@
  *
  *   0x180A Device Information   manufacturer, model, serial, firmware / hardware / software revision
  *   0x180F Battery              level in percent, read + notify
- *   0xFFE0 "FlightData"         0xFFE1: NMEA text, "$LK8EX1,..." once a second (XCTrack, XCSoar)
+ *   0xFFE0 "FlightData"         0xFFE1: NMEA text for flight apps and the BipWatch app: $LK8EX1 and $LXWP0
+ *                               up to 10 times a second, the GNSS module's GGA and RMC once a second
+ *                               with a 3D fix; each line cut to the connection's packet length
  *   0x570D "FileTransfer"       0x0200: the stock's binary file transfer protocol (requests written
  *                               without response, answers notified; see biplink.c)
  *
  * The firmware revision string has the stock's form "YYYY-MM-DD:hash"; the app compares the date
- * with its catalogue and offers the stock firmware when the device is older. Reporting the latest
- * stock date keeps it quiet; a stock update over BipLink would replace this firmware.
+ * with its catalogue and offers the stock firmware when the device is older. Reporting a date past
+ * the latest stock release keeps it quiet; a stock update over BipLink would replace this firmware.
+ * The stock's own version in the configuration is reported instead when its date is later.
  */
-#define BIPLINK_FIRMWARE_VERSION "2026-06-23:48048a99"
+#define BIPLINK_FIRMWARE_VERSION "2026-12-01:2061b56a"
 #define BIPLINK_AUTH_WINDOW_MS   60000U /* the pilot has this long to confirm a new app by a button press */
 #define BIPLINK_SECRET_MAX       8U     /* an app's or configurator's secret: up to 8 characters */
 
@@ -27,10 +30,20 @@ bool biplink_add_services(void);
 /* A new connection: the Device Information values that change (config file time) are refreshed. */
 void biplink_on_connect(void);
 void biplink_on_disconnect(void);
+/* The last link is gone: unsent NMEA text is dropped. */
+void biplink_nmea_reset(void);
 /* A write to one of the characteristics; true when handled. */
 bool biplink_on_attribute_modified(uint16_t attr_handle, const uint8_t *data, uint16_t len);
-/* Once per BLE task loop while connected: file streaming, NMEA and battery notifications. */
-void biplink_tick(void);
+/* The firmware version in the stock's form: for the app, and for the IGC header. */
+const char *biplink_firmware_version(void);
+/* The attribute handle of FFE1's client configuration (0 before biplink_add_services). */
+uint16_t biplink_nmea_cccd(void);
+/* Once per BLE task loop while connected: file streaming, NMEA and battery notifications. mtu: the smallest
+ * ATT MTU of the links; subscribed: a link switched FFE1's notifications on; transfer: the configurator's file
+ * service is moving a file (the NMEA lines give way). */
+void biplink_tick(uint16_t mtu, bool subscribed, bool transfer);
+/* NMEA text waits for the stack's buffers: the BLE task should come back soon. */
+bool biplink_nmea_pending(void);
 /* A file is being streamed: the BLE task should loop quickly. */
 bool biplink_busy(void);
 /* True once after the app uploaded a new configuration file (config.new.ultrabip). */

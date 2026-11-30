@@ -264,7 +264,7 @@ static bool open_file(uint32_t utc, uint8_t profile)
     track_identity(id, utc);
     igc_header_t h = {.utc = utc, .flight_number = number, .serial = serial, .pilot = p->pilot,
                       .glider_type = p->glider, .glider_id = NULL, .competition_id = p->compid,
-                      .firmware = cfg->stock_fw_version[0] ? cfg->stock_fw_version : BIPLINK_FIRMWARE_VERSION,
+                      .firmware = biplink_firmware_version(),
                       .firmware_own = FW_VERSION,
                       .time_offset_min = (int16_t)announce_utc_offset_min(utc, p->time_offset_min, p->tz_auto, cfg->dst_rule, &cfg->tz_table),
                       .track_id = id};

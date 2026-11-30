@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "biplink.h"
 #include "board.h"
 #include "config.h"
 #include "ff.h"
@@ -29,6 +30,10 @@ uint32_t HAL_GetUIDw1(void) { return 0x32565008U; }
 uint32_t HAL_GetUIDw2(void) { return 0x20343741U; }
 void board_serial_number(char *out, size_t size) { snprintf(out, size, "0080E12600A74360"); }
 
+const char *biplink_firmware_version(void)
+{
+  return config_get()->stock_fw_version[0] ? config_get()->stock_fw_version : BIPLINK_FIRMWARE_VERSION;
+}
 void storage_lock(void) {}
 void storage_unlock(void) {}
 void log_printf(const char *fmt, ...) { (void)fmt; }
