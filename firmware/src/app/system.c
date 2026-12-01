@@ -2216,11 +2216,11 @@ uint32_t system_double_taps(void)
   return double_taps;
 }
 
-/* A second Bluetooth link (the configurator next to the phone) only on the ground: switched on and not in
- * flight, in the profile selection, or in the track sync window after switching off. */
+/* A second Bluetooth link (a watch or the configurator next to the phone): switched on, in flight too so that a
+ * watch that dropped out comes back, in the profile selection, or in the track sync window after switching off. */
 bool system_second_link_allowed(void)
 {
-  return state == ST_SYNC || state == ST_PROFILE || (state == ST_ON && !in_flight);
+  return state == ST_SYNC || state == ST_PROFILE || state == ST_ON;
 }
 
 bool system_in_flight(void)

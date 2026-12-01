@@ -99,7 +99,7 @@ appears again, and a firmware file can be copied onto it.
 | Profiles | up to 10 |
 | IGC files | B records once a second, [extra data records](docs/igc-vbv-records.md) 1 to 5 per second (default 4), optional G record signature, KML next to it |
 | Sensor log | every sample of every sensor, for the analyzer ([docs/raw-log-format.md](docs/raw-log-format.md)) |
-| Bluetooth | BipLink app (settings, tracks), `$LK8EX1` and `$LXWP0` up to 10 times a second and the GNSS `GGA` and `RMC` once a second for flight apps and watches, remote control (a double tap presses the space bar on the phone), the configurator; two connections at once (phone and configurator, on the ground); a new phone or computer needs one button press on the device before it may read or change anything |
+| Bluetooth | BipLink app (settings, tracks), `$LK8EX1` and `$LXWP0` up to 10 times a second and the GNSS `GGA` and `RMC` once a second for flight apps and watches, remote control (a double tap presses the space bar on the phone), the configurator; two connections at once (phone and watch or configurator); a new phone or computer needs one button press on the device before it may read or change anything |
 | USB | drive for the SD card and a serial console while the device is off; headphones on a USB-C audio adapter (voice and vario tones, detected automatically) |
 | Debug | the console over USB, optionally also on LPUART1: RX PC0, TX PC1, 1,000,000 baud 8N1, 3.3 V (test pads inside the case) |
 

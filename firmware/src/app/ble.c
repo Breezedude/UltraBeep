@@ -1269,8 +1269,8 @@ static uint32_t newest_link_tick(void)
 
 /*
  * Advertising follows the links: always without one (fast for ADV_FAST_MS, then slow), with one link
- * only on the ground and at the slow interval (so the configurator finds the device next to the phone),
- * never with two. The stack stops advertising by itself when a central connects.
+ * at the slow interval (so a watch or the configurator finds the device next to the phone; in flight too,
+ * for a watch that dropped out), never with two. The stack stops advertising by itself when a central connects.
  * Not while the BipLink app is connected: the app takes every advertisement it receives as "not
  * connected" (its Device::setRssi sets the device status to 1 whatever the connection does; the stock
  * firmware never advertises with a link) and refuses the next file transfer - the sync stopped after

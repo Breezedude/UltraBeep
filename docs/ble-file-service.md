@@ -6,9 +6,9 @@ after a flight for 60 s after switching it off (longer while a phone stays conne
 15 min; a button press ends it). Advertising runs every 100–200 ms for the first 30 s after the
 start or a disconnect, then every 0.8–1 s to save current; a scanner still finds the
 device within a few seconds. The device takes two connections at once (0.45): the phone with the
-BipLink app or a flight app, and the configurator. While one central is connected it keeps
-advertising at the slow interval on the ground (switched on and not in flight, in the profile
-selection, in the sync window after switching off), never in flight and never with two links -
+BipLink app or a flight app, and a watch or the configurator. While one central is connected it keeps
+advertising at the slow interval (switched on, since 0.62 in flight too, in the profile
+selection, in the sync window after switching off), never with two links -
 and not while that central is the BipLink app, nor in the first 10 s of a connection (0.59.1): the
 app takes every advertisement it receives while connected as "not connected" and stops its track
 sync. To use both, connect the configurator first; the app then joins as the second link. Each
